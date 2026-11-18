@@ -1,0 +1,34 @@
+name: Build OpenFlix for Windows
+
+on:
+  push:
+  workflow_dispatch:   # "Run workflow" button on the Actions tab
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Find the project (works whether it's at the top of the repo or in a folder)
+        shell: pwsh
+        run: |
+          $proj = Get-ChildItem -Recurse -Filter OpenFlix.csproj | Select-Object -First 1
+          if (-not $proj) { throw "OpenFlix.csproj not found - upload the files from the OpenFlix-Windows folder" }
+          $app = [IO.Path]::GetRelativePath($env:GITHUB_WORKSPACE, $proj.DirectoryName).Replace('\', '/')
+          "APP=$app" >> $env:GITHUB_ENV
+
+      - name: Build
+        shell: pwsh
+        working-directory: ${{ env.APP }}
+        run: dotnet publish OpenFlix.csproj -c Release -o publish
+
+      - name: Upload OpenFlix.exe
+        uses: actions/upload-artifact@v4
+        with:
+          name: OpenFlix
+          path: ${{ env.APP }}/publish/
