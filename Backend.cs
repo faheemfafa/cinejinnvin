@@ -75,22 +75,26 @@ public sealed class Backend
 /// What shim.js can ask of the PC. Lower-case names because JavaScript calls them as __host.fetchAll(...).
 public sealed class Host
 {
-    static readonly HttpClient http = new(new HttpClientHandler
+    static readonly HttpClient http = Client(true), noRedirect = Client(false);   // no-redirect: "Check links" reports moved files
+    static HttpClient Client(bool follow) => new(new HttpClientHandler
     {
-        AllowAutoRedirect = true,
+        AllowAutoRedirect = follow,
         AutomaticDecompression = DecompressionMethods.All,
     }) { Timeout = TimeSpan.FromSeconds(30) };
+    const int MaxBody = 8 << 20;   // never pull a whole movie: a server that ignores "Range" is cut off at 8 MB
 
     static Host() => Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);   // windows-1256 etc. listing pages
 
-    record Req(string Url, Dictionary<string, string>? Headers);
+    record Req(string Url, Dictionary<string, string>? Headers, bool Follow = true);
     static readonly JsonSerializerOptions Json = new() { PropertyNameCaseInsensitive = true };
 
-    /// [{url, headers}] -> [{code, text, b64?} | {code: 599, error}], 8 at a time.
+    public void sleep(double ms) => Thread.Sleep(TimeSpan.FromMilliseconds(Math.Clamp(ms, 0, 30000)));
+
+    /// [{url, headers}] -> [{code, text, b64?} | {code: 599, error}], 4 at a time (file servers limit fast visitors).
     public string fetchAll(string reqsJson)
     {
         var reqs = JsonSerializer.Deserialize<Req[]>(reqsJson, Json) ?? Array.Empty<Req>();
-        using var gate = new SemaphoreSlim(8);
+        using var gate = new SemaphoreSlim(4);
         var jobs = reqs.Select(async r =>
         {
             await gate.WaitAsync();
@@ -107,19 +111,33 @@ public sealed class Host
                 return new { code = 599, error = "Only http(s) links are supported." };
             using var msg = new HttpRequestMessage(HttpMethod.Get, u);
             foreach (var h in r.Headers ?? new Dictionary<string, string>()) msg.Headers.TryAddWithoutValidation(h.Key, h.Value);
-            using var res = await http.SendAsync(msg);
-            var bytes = await res.Content.ReadAsByteArrayAsync();
+            using var res = await (r.Follow ? http : noRedirect).SendAsync(msg, HttpCompletionOption.ResponseHeadersRead);
+            var bytes = await ReadUpTo(res.Content, MaxBody);
+            var headers = res.Headers.Concat(res.Content.Headers).ToDictionary(h => h.Key, h => string.Join(", ", h.Value), StringComparer.OrdinalIgnoreCase);
+            var type = res.Content.Headers.ContentType?.MediaType ?? "";
+            bool binary = type.StartsWith("video/") || type.StartsWith("audio/") || type == "application/octet-stream";
             Encoding enc;
             try { enc = Encoding.GetEncoding(res.Content.Headers.ContentType?.CharSet?.Trim('"') ?? "utf-8"); }
             catch (ArgumentException) { enc = Encoding.UTF8; }
             // shortcut: raw bytes only for subtitle files (the only binary Code.gs reads); add more types if Code.gs ever needs them.
             bool sub = u.AbsolutePath.EndsWith(".srt", StringComparison.OrdinalIgnoreCase) || u.AbsolutePath.EndsWith(".vtt", StringComparison.OrdinalIgnoreCase);
-            return new { code = (int)res.StatusCode, text = enc.GetString(bytes), b64 = sub ? Convert.ToBase64String(bytes) : null };
+            return new { code = (int)res.StatusCode, text = binary && !sub ? "" : enc.GetString(bytes), len = bytes.Length, headers,
+                         b64 = sub ? Convert.ToBase64String(bytes) : null };
         }
         catch (Exception e)
         {
             return new { code = 599, error = e is TaskCanceledException ? "timed out" : e.Message };
         }
+    }
+
+    static async Task<byte[]> ReadUpTo(HttpContent content, int max)
+    {
+        await using var s = await content.ReadAsStreamAsync();
+        using var ms = new MemoryStream();
+        var buf = new byte[81920];
+        int n;
+        while (ms.Length < max && (n = await s.ReadAsync(buf.AsMemory(0, (int)Math.Min(buf.Length, max - ms.Length)))) > 0) ms.Write(buf, 0, n);
+        return ms.ToArray();
     }
 
     public string load(string name)

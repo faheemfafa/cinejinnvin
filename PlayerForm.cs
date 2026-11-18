@@ -5,6 +5,8 @@ namespace OpenFlix;
 
 /// The built-in VLC player: plays every format (MKV, AVI, HEVC, Dolby/DTS sound, http:// links),
 /// with audio-language, subtitle and speed menus. Reports the position back so Continue Watching works.
+/// Smooth streaming: it times the connection and picks the buffer (and the 720p copy when the connection is too slow),
+/// picks up from the same spot when Wi-Fi drops, and starts loading the next video a minute before this one ends.
 public class PlayerForm : Form
 {
     static LibVLC? vlc;   // one VLC engine for the whole app (slow to start)
@@ -18,6 +20,22 @@ public class PlayerForm : Form
     readonly Button playBtn;
     readonly TrackBar volume = new() { Maximum = 150, Value = 100, Width = 110, TickStyle = TickStyle.None, TabStop = false };
     readonly System.Windows.Forms.Timer tick = new() { Interval = 500 };
+
+    // Streaming choices, remembered in %AppData%\OpenFlix\player.json.
+    // Buffer 0 = Auto. Quality: "auto" (720p copy on slow connections), "original" or "720p".
+    public record Prefs(int Buffer = 0, bool Light = false, string Quality = "auto");
+    static readonly string PrefsFile = Path.Combine(Backend.DataDir, "player.json");
+    static Prefs prefs = LoadPrefs();
+    volatile float buffering = 100;   // VLC's "filling the buffer" percent
+
+    static readonly HttpClient http = new() { Timeout = TimeSpan.FromSeconds(15) };
+    static readonly Dictionary<string, (double Mbps, DateTime At)> speeds = new();   // per server, for 10 minutes
+
+    string playingUrl = "", status = "";
+    int playingBuffer, reconnects, steadyTicks;
+    long lastTime, knownLength;
+    double speedNow;
+    bool prefetched;
 
     PlayRequest? now;
     Media? media;
@@ -49,6 +67,7 @@ public class PlayerForm : Form
         row.Controls.Add(MenuBtn("Audio ▾", AudioMenu));
         row.Controls.Add(MenuBtn("Subtitles ▾", SubtitleMenu));
         row.Controls.Add(MenuBtn("Speed ▾", SpeedMenu));
+        row.Controls.Add(MenuBtn("Streaming ▾", StreamingMenu));
         row.Controls.Add(new Label { Text = "Volume", AutoSize = true, ForeColor = Color.Gainsboro, Margin = new Padding(14, 10, 0, 0) });
         row.Controls.Add(volume);
         row.Controls.Add(Btn("Full screen (F)", (_, _) => ToggleFullScreen()));
@@ -62,10 +81,16 @@ public class PlayerForm : Form
         volume.ValueChanged += (_, _) => mp.Volume = volume.Value;
 
         // VLC raises these on its own thread: hop to the window's thread, never call VLC back from inside them.
-        mp.EndReached += (_, _) => BeginInvoke(OnEnded);
+        // Ending more than 30 s early, or an error after it was playing, means the connection dropped: pick up again.
+        mp.EndReached += (_, _) => BeginInvoke(() => { if (lastTime > 0 && knownLength > 0 && lastTime < knownLength - 30000) OnDrop(); else OnEnded(); });
+        mp.Buffering += (_, e) => buffering = e.Cache;
         mp.EncounteredError += (_, _) => BeginInvoke(() =>
+        {
+            if (lastTime > 0) { OnDrop(); return; }
+            status = "";
             MessageBox.Show(this, "VLC couldn't open this video. The server may be offline or the link may have changed.",
-                "OpenFlix", MessageBoxButtons.OK, MessageBoxIcon.Warning));
+                "OpenFlix", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        });
 
         tick.Tick += (_, _) => OnTick();
         tick.Start();
@@ -78,22 +103,102 @@ public class PlayerForm : Form
         return new LibVLC("--network-caching=3000", "--no-video-title-show");
     }
 
-    public void Open(PlayRequest r)
+    public async void Open(PlayRequest r)
     {
         Report();   // save where the previous video stopped
         now = r;
-        ended = false;
+        ended = prefetched = false;
+        reconnects = 0; lastTime = knownLength = 0;
         Text = $"{r.Title} – OpenFlix";
+        status = "Checking the connection...";
+        var (url, buffer) = await Decide(r);
+        if (!ReferenceEquals(now, r) || IsDisposed) return;   // another video was picked meanwhile
+        status = "";
+        Start(r, url, buffer, r.Start);
+    }
+
+    /// Which file (original or 720p copy) and how big a buffer, from the measured connection speed.
+    async Task<(string Url, int Buffer)> Decide(PlayRequest r)
+    {
+        bool lite = !string.IsNullOrEmpty(r.Lite);
+        string url = prefs.Quality == "720p" && lite ? r.Lite! : r.Url;
+        bool auto = prefs.Buffer == 0 || (prefs.Quality == "auto" && lite);
+        speedNow = auto ? await SpeedOf(r.Url, false) : 0;
+        double need = url == r.Lite ? 1.2 : Need(r.Res);   // MB/s a typical file of this size needs
+        if (prefs.Quality == "auto" && lite && speedNow > 0 && speedNow < need * 1.1) { url = r.Lite!; need = 1.2; }
+        int buffer = prefs.Buffer != 0 ? prefs.Buffer
+                   : speedNow <= 0 ? 10000 : speedNow >= need * 2 ? 3000 : speedNow >= need * 1.2 ? 10000 : 30000;
+        return (url, buffer);
+    }
+
+    static double Need(string? res) => res switch { "4K" => 6, "1080P" => 2.5, "720P" => 1.2, "480P" => 0.6, _ => 2 };
+
+    /// Downloads the first 4 MB and times it (MB/s, 0 if it failed). This also wakes the NAS disk and puts the file
+    /// in its memory, which is what makes the next video start quickly.
+    static async Task<double> SpeedOf(string url, bool fresh)
+    {
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var u)) return 0;
+        lock (speeds)
+            if (!fresh && speeds.TryGetValue(u.Authority, out var c) && DateTime.Now - c.At < TimeSpan.FromMinutes(10)) return c.Mbps;
+        double mbps = 0;
+        try
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Get, u);
+            req.Headers.Range = new System.Net.Http.Headers.RangeHeaderValue(0, (4 << 20) - 1);
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            using var res = await http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead);
+            if (res.IsSuccessStatusCode)
+            {
+                await using var st = await res.Content.ReadAsStreamAsync();
+                var buf = new byte[81920];
+                long got = 0;
+                int n;
+                while (got < (4 << 20) && (n = await st.ReadAsync(buf)) > 0) got += n;   // stops at 4 MB even if Range is ignored
+                mbps = got / 1048576.0 / Math.Max(0.05, sw.Elapsed.TotalSeconds);
+            }
+        }
+        catch (Exception e) when (e is HttpRequestException or TaskCanceledException or IOException) { }
+        lock (speeds) speeds[u.Authority] = (mbps, DateTime.Now);
+        return mbps;
+    }
+
+    void Start(PlayRequest r, string url, int buffer, double startSec)
+    {
+        playingUrl = url; playingBuffer = buffer;
         var old = media;
-        media = r.Start > 5
-            ? new Media(vlc!, new Uri(r.Url), $":start-time={r.Start:0}")
-            : new Media(vlc!, new Uri(r.Url));
+        // http-reconnect: VLC itself retries a dropped connection first; OnDrop is the backup.
+        var opts = new List<string> { $":network-caching={buffer}", $":file-caching={buffer}", ":http-reconnect" };
+        if (startSec > 5) opts.Add($":start-time={startSec:0}");
+        // Light mode for slow PCs: skip the H.264 smoothing filter and drop late frames instead of stuttering (slightly softer picture).
+        if (prefs.Light) opts.AddRange(new[] { ":avcodec-skiploopfilter=4", ":avcodec-hurry-up", ":drop-late-frames" });
+        media = new Media(vlc!, new Uri(url), opts.ToArray());
         foreach (var s in r.Subs ?? Array.Empty<Sub>())
             if (Uri.TryCreate(s.Url, UriKind.Absolute, out var su)) media.AddSlave(MediaSlaveType.Subtitle, 0, su.AbsoluteUri);
         mp.Play(media);
         mp.Volume = volume.Value;
         playBtn.Text = "Pause";
         old?.Dispose();
+    }
+
+    /// The connection dropped: wait a little longer each time, then carry on from where it stopped (up to 5 tries).
+    async void OnDrop()
+    {
+        var r = now;
+        if (r is null || ended) return;
+        if (reconnects >= 5)
+        {
+            status = "";
+            MessageBox.Show(this, "Lost the connection to the server. Check the Wi-Fi or the NAS, then press Play to try again.",
+                "OpenFlix", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            ended = true;   // Play starts it again
+            return;
+        }
+        reconnects++;
+        steadyTicks = 0;
+        status = $"Connection lost, reconnecting ({reconnects} of 5)...";
+        await Task.Delay(3000 * reconnects);
+        if (!ReferenceEquals(now, r) || IsDisposed) return;
+        Start(r, playingUrl, playingBuffer, Math.Max(0, lastTime / 1000.0 - 3));
     }
 
     void OnEnded()
@@ -108,8 +213,22 @@ public class PlayerForm : Form
     void OnTick()
     {
         long len = mp.Length, t = mp.Time;
+        if (len > 0) knownLength = len;
+        if (mp.IsPlaying && t > 0)
+        {
+            lastTime = t;
+            if (status.StartsWith("Connection lost")) status = "";
+            if (++steadyTicks > 60) reconnects = 0;   // 30 s of good playback: a later drop gets 5 fresh tries
+        }
         if (len > 0 && !dragging) seek.Value = Math.Clamp((int)(t * 1000 / len), 0, 1000);
-        time.Text = $"{Clock(t)} / {Clock(len)}";
+        time.Text = $"{Clock(t)} / {Clock(len)}" + (status != "" ? "   " + status : buffering < 100 ? $"   Buffering {buffering:0}%" : "");
+
+        // A minute before the end, start loading the next video so it begins without a wait.
+        if (!prefetched && now?.Next is { } next && len > 0 && t > 0 && len - t < 60000)
+        {
+            prefetched = true;
+            _ = SpeedOf(next.Url, true);
+        }
         if (++sinceReport >= 10) Report();   // every 5 s
 
         // Full screen: show the controls when the mouse moves, hide them after 3 s.
@@ -129,7 +248,14 @@ public class PlayerForm : Form
 
     void TogglePause()
     {
-        if (ended && media != null) { ended = false; mp.Stop(); mp.Play(media); playBtn.Text = "Pause"; return; }
+        if (ended && now != null)
+        {
+            bool atEnd = knownLength > 0 && lastTime >= knownLength - 30000;
+            ended = false; reconnects = 0;
+            Start(now, playingUrl, playingBuffer, atEnd ? 0 : lastTime / 1000.0);
+            playBtn.Text = "Pause";
+            return;
+        }
         mp.Pause();   // toggles
         playBtn.Text = mp.IsPlaying ? "Play" : "Pause";   // IsPlaying still shows the old state here
         Report();
@@ -171,6 +297,42 @@ public class PlayerForm : Form
             using var f = new OpenFileDialog { Filter = "Subtitles|*.srt;*.vtt;*.ass;*.ssa;*.sub|All files|*.*" };
             if (f.ShowDialog(this) == DialogResult.OK) mp.AddSlave(MediaSlaveType.Subtitle, new Uri(f.FileName).AbsoluteUri, true);
         });
+    }
+
+    void StreamingMenu(ContextMenuStrip m)
+    {
+        var info = (playingUrl != "" && playingUrl == now?.Lite ? "Playing the 720p copy" : "Playing the original") +
+                   $" · {playingBuffer / 1000} s buffer" + (speedNow > 0 ? $" · connection about {speedNow:0.0} MB/s" : "");
+        m.Items.Add(new ToolStripMenuItem(info) { Enabled = false });
+        m.Items.Add(new ToolStripSeparator());
+        // The NAS sends the file as it is, so "quality" here is how much VLC reads ahead and how hard the PC works.
+        Item(m, "Auto buffer (picks it from the connection speed)", prefs.Buffer == 0, () => Apply(prefs with { Buffer = 0 }));
+        foreach (var (ms, name) in new[] { (1000, "Quick start (1 s buffer)"), (3000, "Normal (3 s buffer)"),
+                                            (10000, "Smooth: slow Wi-Fi (10 s buffer)"), (30000, "Very smooth: weak Wi-Fi (30 s buffer)") })
+            Item(m, name, prefs.Buffer == ms, () => Apply(prefs with { Buffer = ms }));
+        m.Items.Add(new ToolStripSeparator());
+        m.Items.Add(new ToolStripSeparator());
+        if (string.IsNullOrEmpty(now?.Lite))
+            m.Items.Add(new ToolStripMenuItem("Quality: this video has no 720p copy (faststart.sh --720p makes one)") { Enabled = false });
+        else
+            foreach (var (q, name) in new[] { ("auto", "Quality: Auto (720p copy on slow connections)"), ("original", "Quality: Original"), ("720p", "Quality: 720p copy (lighter)") })
+                Item(m, name, prefs.Quality == q, () => Apply(prefs with { Quality = q }));
+        m.Items.Add(new ToolStripSeparator());
+        Item(m, "Light mode for slow PCs (4K / HEVC stutters)", prefs.Light, () => Apply(prefs with { Light = !prefs.Light }));
+    }
+
+    /// Saves the choice and restarts the current video from the same spot with it.
+    void Apply(Prefs p)
+    {
+        prefs = p;
+        try { File.WriteAllText(PrefsFile, System.Text.Json.JsonSerializer.Serialize(p)); } catch (IOException) { }
+        if (now != null && lastTime > 0) Open(now with { Start = lastTime / 1000.0 });
+    }
+
+    static Prefs LoadPrefs()
+    {
+        try { return System.Text.Json.JsonSerializer.Deserialize<Prefs>(File.ReadAllText(PrefsFile)) ?? new Prefs(); }
+        catch (Exception) { return new Prefs(); }
     }
 
     void SpeedMenu(ContextMenuStrip m)

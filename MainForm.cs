@@ -134,7 +134,9 @@ public class MainForm : Form
 
 public record Sub(string Label, string Url);
 
-public record PlayRequest(string Type, string Url, string Key, string Title, double Start, Sub[]? Subs)
+// Res: "4K" / "1080P"..., Lite: the 720p copy, Next: the video after this one (loaded early).
+public record PlayRequest(string Type, string Url, string Key, string Title, double Start, Sub[]? Subs,
+                          string? Res = null, string? Lite = null, PlayRequest? Next = null)
 {
     public static readonly JsonSerializerOptions Json = new() { PropertyNameCaseInsensitive = true, PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
 }

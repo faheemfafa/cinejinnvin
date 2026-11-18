@@ -47,7 +47,25 @@ Copy `OpenFlix.exe` to it. Either add the NAS link there too, or copy this folde
 | M | Mute |
 | Esc | Leave full screen, or close the player |
 
-In the main window, F5 reloads and F11 goes full screen.
+**Streaming ▾** in the player:
+- **Auto buffer** (the default) times your connection to the server and picks the buffer: 3, 10 or 30 seconds.
+- **Quality**: if a video has a 720p copy (made with `faststart.sh --720p`), Auto plays that copy when the connection is too slow for the original.
+- **Light mode for slow PCs** makes 4K and HEVC files easier to decode, with a slightly softer picture.
+
+The top line of the menu shows what's playing, the buffer size and the measured speed.
+
+If Wi-Fi drops mid-movie, the player reconnects by itself. It tries up to 5 times and carries on from the same spot.
+A minute before a video ends, it starts loading the next one, so the next episode starts without a wait.
+
+## Checking links
+
+**Settings → Link check → Check all links** tests every source and every video in the index.
+- It works slowly on purpose, so servers don't answer 429.
+- Each link is reported as working, dead, moved, needs a login, server busy or slow, with its speed.
+- Dead videos are greyed out. **Remove dead from index** takes them out.
+- A source that failed shows a red dot in Settings, and an ✕ in the source menu.
+
+**Paste many links** checks a whole list of folder links at once. Then you tick the good ones to add as sources.
 
 ## How it works
 
