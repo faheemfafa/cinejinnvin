@@ -47,15 +47,32 @@ Copy `OpenFlix.exe` to it. Either add the NAS link there too, or copy this folde
 | M | Mute |
 | Esc | Leave full screen, or close the player |
 
+**Fast streaming** is always on.
+- The player downloads the video over 6 connections at once, in 4 MB pieces, and stays up to 1 GB ahead of what's playing.
+- Many servers limit the speed of each connection, so this is often several times faster.
+- The pieces are kept in a cache on the PC, up to 20 GB, and the oldest are removed first. Going back, or watching again, is instant.
+- If the server answers 429 ("too many requests"), the player uses fewer connections.
+- When you open a movie's details, the app already loads its first 64 MB, so Play starts at once.
+- A server that can't send parts of a file falls back to normal streaming. **Streaming ▾** shows which one is in use and the live speed.
+
 **Streaming ▾** in the player:
 - **Auto buffer** (the default) times your connection to the server and picks the buffer: 3, 10 or 30 seconds.
-- **Quality**: if a video has a 720p copy (made with `faststart.sh --720p`), Auto plays that copy when the connection is too slow for the original.
+- **Quality**: if a video has a light copy (made with `faststart.sh --light`, or `--720p`), Auto plays the copy unless the connection is comfortably fast.
+  Choose **Always the light copy** for the smoothest play. You can also tick **Smooth play** in Settings → This device.
 - **Light mode for slow PCs** makes 4K and HEVC files easier to decode, with a slightly softer picture.
 
 The top line of the menu shows what's playing, the buffer size and the measured speed.
 
 If Wi-Fi drops mid-movie, the player reconnects by itself. It tries up to 5 times and carries on from the same spot.
 A minute before a video ends, it starts loading the next one, so the next episode starts without a wait.
+
+## Downloads
+
+Open a movie and press **Download**, or **Download light copy** for a much smaller file.
+- Files go to `Downloads\OpenFlix` on the PC, one at a time.
+- If Wi-Fi drops, the download resumes from where it stopped, even after you close and reopen the app.
+- Downloaded movies show **Downloaded** on their tile. They play from the PC, so they never buffer and work without the NAS, for example on a trip.
+- **Settings → Downloads** shows progress, and has Play, Cancel, Delete and Open folder.
 
 ## Checking links
 

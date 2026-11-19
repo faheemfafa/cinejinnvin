@@ -7,16 +7,19 @@ namespace OpenFlix;
 
 /// The OpenFlix page (bundled in the "web" folder) in a WebView2 window. The page talks to this window:
 ///   {type:'api', id, fn, args}  -> runs in Backend (the same Code.gs as the Google version), reply {type:'api', id, ok, result}
-///   {type:'play', url, ...}     -> the video opens in the VLC player window
+///   {type:'play', url, ...}     -> the video opens in the VLC player window (from the PC if it was downloaded)
+///   {type:'download' | 'downloads' | 'dl-cancel' | 'dl-delete' | 'dl-folder', ...} -> Downloads, which answers {type:'downloads', items}
 public class MainForm : Form
 {
     const string VirtualHost = "openflix.example";   // made-up address the bundled page is served from (keeps its sign-in and history)
     readonly WebView2 web = new() { Dock = DockStyle.Fill, DefaultBackgroundColor = Color.Black };
     readonly Backend backend = new();   // reads the NAS, keeps sources / index / covers on this PC
+    readonly Downloads downloads;
     PlayerForm? player;
 
     public MainForm()
     {
+        downloads = new Downloads(Send);
         Text = "OpenFlix";
         Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         BackColor = Color.Black;
@@ -64,6 +67,8 @@ public class MainForm : Form
             return;
         }
 
+        if (TryDownload(e.WebMessageAsJson)) return;
+
         PlayRequest? m;
         try { m = JsonSerializer.Deserialize<PlayRequest>(e.WebMessageAsJson, PlayRequest.Json); }
         catch (JsonException) { return; }
@@ -71,6 +76,8 @@ public class MainForm : Form
 
         if (m.Type == "play" && Uri.TryCreate(m.Url, UriKind.Absolute, out _))
         {
+            // Downloaded: play the file on this PC (offline, no buffering).
+            if (downloads.LocalFile(m.Key) is { } local) m = m with { Url = new Uri(local).AbsoluteUri, Lite = null };
             if (player is null || player.IsDisposed)
             {
                 player = new PlayerForm(Send);
@@ -81,6 +88,29 @@ public class MainForm : Form
             player.Activate();
         }
         else if (m.Type == "close") player?.Close();
+    }
+
+    bool TryDownload(string json)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            var r = doc.RootElement;
+            string Str(string name) => r.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() ?? "" : "";
+            switch (Str("type"))
+            {
+                case "download": downloads.Add(Str("key"), Str("url"), Str("title")); return true;
+                case "downloads": downloads.Publish(true); return true;
+                case "dl-cancel": downloads.Cancel(Str("key")); return true;
+                case "dl-delete": downloads.Delete(Str("key")); return true;
+                case "dl-folder": downloads.OpenFolder(); return true;
+                case "prefetch":   // details opened: start loading the beginning so Play is instant
+                    if (downloads.LocalFile(Str("key")) == null) VideoCache.Prefetch(Str("url"));
+                    return true;
+                default: return false;
+            }
+        }
+        catch (JsonException) { return false; }
     }
 
     static bool TryApi(string json, out long id, out string fn, out string args)
@@ -102,8 +132,9 @@ public class MainForm : Form
     /// Message back to the page (progress, ended, closed). The page reads it as event.data.
     void Send(object msg)
     {
-        if (IsDisposed || web.CoreWebView2 is null) return;
+        if (IsDisposed || !IsHandleCreated) return;   // also called from download threads, maybe before the window exists
         if (InvokeRequired) { BeginInvoke(() => Send(msg)); return; }
+        if (web.CoreWebView2 is null) return;
         web.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(msg, PlayRequest.Json));
     }
 
