@@ -10,7 +10,7 @@ public sealed class Downloads
 {
     public static readonly string Folder =
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads", "OpenFlix");
-    static readonly string ListFile = Path.Combine(Backend.DataDir, "downloads.json");
+    static readonly string ListFile = Path.Combine(Backend.LocalDir, "downloads.json");   // per PC: the files are on this PC
     static readonly HttpClient http = new() { Timeout = Timeout.InfiniteTimeSpan };   // movies take a while; stalls are caught below
 
     // State: queued, downloading, done, failed, cancelled
@@ -43,7 +43,7 @@ public sealed class Downloads
 
     public void Add(string key, string url, string title)
     {
-        if (!Uri.TryCreate(url, UriKind.Absolute, out var u) || u.Scheme is not ("http" or "https")) return;
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var u) || u.Scheme is not ("http" or "https" or "file")) return;
         lock (items)
         {
             if (items.TryGetValue(key, out var old) && (old.State is "queued" or "downloading" || LocalFile(key) != null)) return;
@@ -120,7 +120,7 @@ public sealed class Downloads
                 Update(key, i => i with { Got = 0 });
                 return;
             }
-            catch (Exception e) when (e is HttpRequestException or IOException or OperationCanceledException)
+            catch (Exception e) when (e is HttpRequestException or IOException or OperationCanceledException or UnauthorizedAccessException)
             {
                 if (attempt >= 5 || e.Message.StartsWith("Not enough space"))
                 {
@@ -139,18 +139,35 @@ public sealed class Downloads
         Directory.CreateDirectory(Folder);
         var part = it.Path + ".part";
         long have = File.Exists(part) ? new FileInfo(part).Length : 0;
-        using var req = new HttpRequestMessage(HttpMethod.Get, it.Url);
-        if (have > 0) req.Headers.Range = new System.Net.Http.Headers.RangeHeaderValue(have, null);
-        using var res = await http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct);
-        if (have > 0 && res.StatusCode != HttpStatusCode.PartialContent) have = 0;   // server can't resume: start over
-        if (!res.IsSuccessStatusCode) throw new HttpRequestException($"The server answered HTTP {(int)res.StatusCode}.");
-        long size = res.Content.Headers.ContentRange?.Length ?? (res.Content.Headers.ContentLength is long n ? n + have : 0);
+        long size;
+        Stream src;
+        HttpResponseMessage? res = null;
+        var u = new Uri(it.Url);
+        if (u.IsFile)   // a network or PC folder: copy the file, carrying on from where it stopped
+        {
+            var fs = new FileStream(u.LocalPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 1 << 20, useAsync: true);
+            size = fs.Length;
+            if (have > size) have = 0;
+            fs.Seek(have, SeekOrigin.Begin);
+            src = fs;
+        }
+        else
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Get, it.Url);
+            if (have > 0) req.Headers.Range = new System.Net.Http.Headers.RangeHeaderValue(have, null);
+            res = await http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct);
+            if (have > 0 && res.StatusCode != HttpStatusCode.PartialContent) have = 0;   // server can't resume: start over
+            if (!res.IsSuccessStatusCode) { res.Dispose(); throw new HttpRequestException($"The server answered HTTP {(int)res.StatusCode}."); }
+            size = res.Content.Headers.ContentRange?.Length ?? (res.Content.Headers.ContentLength is long n ? n + have : 0);
+            src = await res.Content.ReadAsStreamAsync(ct);
+        }
+        using var _res = res;
+        await using var _src = src;
 
         var free = new DriveInfo(Path.GetPathRoot(Path.GetFullPath(Folder))!).AvailableFreeSpace;
         if (size > 0 && size - have > free - (500L << 20))   // keep 500 MB spare
             throw new IOException($"Not enough space: needs {Gb(size - have)}, the drive has {Gb(free)} free.");
 
-        await using var src = await res.Content.ReadAsStreamAsync(ct);
         await using (var dst = new FileStream(part, have > 0 ? FileMode.Append : FileMode.Create, FileAccess.Write, FileShare.Read))
         {
             var buf = new byte[1 << 20];

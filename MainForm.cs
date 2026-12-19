@@ -9,6 +9,7 @@ namespace OpenFlix;
 ///   {type:'api', id, fn, args}  -> runs in Backend (the same Code.gs as the Google version), reply {type:'api', id, ok, result}
 ///   {type:'play', url, ...}     -> the video opens in the VLC player window (from the PC if it was downloaded)
 ///   {type:'download' | 'downloads' | 'dl-cancel' | 'dl-delete' | 'dl-folder', ...} -> Downloads, which answers {type:'downloads', items}
+///   {type:'library-folder-get'} / {type:'library-folder', path} -> where the library is kept; a new folder restarts the app
 public class MainForm : Form
 {
     const string VirtualHost = "openflix.example";   // made-up address the bundled page is served from (keeps its sign-in and history)
@@ -56,6 +57,10 @@ public class MainForm : Form
         core.NewWindowRequested += (_, e) => { e.Handled = true; OpenOutside(e.Uri); };
         core.DocumentTitleChanged += (_, _) => Text = string.IsNullOrWhiteSpace(core.DocumentTitle) ? "OpenFlix" : core.DocumentTitle;
         core.Navigate($"https://{VirtualHost}/index.html");
+
+        if (Backend.SharedMissing)
+            MessageBox.Show(this, $"Can't reach the shared library folder:\n{Backend.SharedPath}\n\nIs the NAS on? OpenFlix uses this PC's own library until it's back " +
+                "(restart OpenFlix then). Changes made meanwhile stay on this PC.", "OpenFlix", MessageBoxButtons.OK, MessageBoxIcon.Information);
     }
 
     async void OnPageMessage(object? sender, CoreWebView2WebMessageReceivedEventArgs e)
@@ -104,6 +109,19 @@ public class MainForm : Form
                 case "dl-cancel": downloads.Cancel(Str("key")); return true;
                 case "dl-delete": downloads.Delete(Str("key")); return true;
                 case "dl-folder": downloads.OpenFolder(); return true;
+                case "library-folder-get":
+                    Send(new { type = "library-folder", path = Backend.SharedPath, missing = Backend.SharedMissing });
+                    return true;
+                case "library-folder":
+                    try { Backend.UseFolder(Str("path")); }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+                    {
+                        Send(new { type = "library-folder", path = Backend.SharedPath, error = "Can't use that folder: " + ex.Message });
+                        return true;
+                    }
+                    Process.Start(new ProcessStartInfo(Environment.ProcessPath!) { UseShellExecute = false });   // start again with the new library
+                    Close();
+                    return true;
                 case "prefetch":   // details opened: start loading the beginning so Play is instant
                     if (downloads.LocalFile(Str("key")) == null) VideoCache.Prefetch(Str("url"));
                     return true;

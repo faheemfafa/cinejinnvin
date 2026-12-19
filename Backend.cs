@@ -1,4 +1,6 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.Globalization;
 using System.Net;
 using System.Text;
 using System.Text.Json;
@@ -7,24 +9,70 @@ using Jint;
 namespace OpenFlix;
 
 /// Runs the same Code.gs as the Google version (with backend\shim.js standing in for Google's services),
-/// but on this PC: it reads the NAS directly and keeps sources, index and covers in %AppData%\OpenFlix.
+/// but on this PC: it reads the NAS directly and keeps sources, index, covers and profiles in the library folder.
 public sealed class Backend
 {
-    public static readonly string DataDir =
+    /// This PC's own files: downloads list, player settings, and which library folder to use.
+    public static readonly string LocalDir =
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "OpenFlix");
+    static readonly string PointerFile = Path.Combine(LocalDir, "library-folder.txt");
+    /// The shared library folder chosen in Settings ("" = this PC only).
+    public static readonly string SharedPath;
+    /// Where sources, index, covers and profiles live: the shared folder, or LocalDir.
+    public static readonly string DataDir;
+    /// The shared folder is set but can't be reached right now (NAS off): this PC's own copy is used meanwhile.
+    public static readonly bool SharedMissing;
+
+    static Backend()
+    {
+        Directory.CreateDirectory(LocalDir);
+        SharedPath = File.Exists(PointerFile) ? File.ReadAllText(PointerFile).Trim() : "";
+        SharedMissing = SharedPath != "" && !Directory.Exists(SharedPath);
+        DataDir = SharedPath != "" && !SharedMissing ? SharedPath : LocalDir;
+    }
+
+    /// Settings → Library folder. Checks the folder can be written, gives an empty one a copy of the current library
+    /// (so the first PC fills it and the others join it), and remembers it. "" = back to this PC only. Takes effect on restart.
+    public static void UseFolder(string path)
+    {
+        path = path.Trim();
+        if (path != "")
+        {
+            Directory.CreateDirectory(path);
+            var probe = Path.Combine(path, ".openflix-write-test");
+            File.WriteAllText(probe, "ok");   // throws if this PC can't write there
+            File.Delete(probe);
+            if (!File.Exists(Path.Combine(path, "settings.json")))
+                foreach (var f in Directory.GetFiles(DataDir, "*.json"))
+                {
+                    var name = Path.GetFileName(f);
+                    if (name == "settings.json" || name.StartsWith("tab-")) File.Copy(f, Path.Combine(path, name), overwrite: false);
+                }
+        }
+        File.WriteAllText(PointerFile, path);
+    }
 
     // Two lanes, so opening folders stays quick while a long index rebuild runs.
-    static readonly HashSet<string> BrowseCalls = new() { "fetchDirectoryContents", "searchArchive", "getSubtitle", "getMovieInfo" };
+    static readonly HashSet<string> BrowseCalls = new() { "fetchDirectoryContents", "searchArchive", "getSubtitle", "getMovieInfo", "searchTitles" };
     readonly Lane main, browse;
 
     public Backend()
     {
-        Directory.CreateDirectory(DataDir);
         var script = File.ReadAllText(Program.AppFile("backend", "shim.js")) + "\n" + File.ReadAllText(Program.AppFile("backend", "Code.gs"));
         main = new Lane(script);
         browse = new Lane(script);
         // "Rebuild nightly": a minute after start, rebuild if the index is more than a day old.
-        _ = Task.Delay(TimeSpan.FromMinutes(1)).ContinueWith(_ => main.Run(0, "__daily", "[]"));
+        // Then once a minute, carry on a scan that stopped at its time limit (Code.gs's continueIndex).
+        _ = Task.Run(async () =>
+        {
+            await Task.Delay(TimeSpan.FromMinutes(1));
+            await main.Run(0, "__daily", "[]");
+            while (true)
+            {
+                await Task.Delay(TimeSpan.FromMinutes(1));
+                await main.Run(0, "__continue", "[]");
+            }
+        });
     }
 
     /// Returns the reply for the page as JSON text: { type:'api', id, ok, result | error }.
@@ -107,8 +155,9 @@ public sealed class Host
     {
         try
         {
-            if (!Uri.TryCreate(r.Url, UriKind.Absolute, out var u) || u.Scheme is not ("http" or "https"))
-                return new { code = 599, error = "Only http(s) links are supported." };
+            if (!Uri.TryCreate(r.Url, UriKind.Absolute, out var u) || u.Scheme is not ("http" or "https" or "file"))
+                return new { code = 599, error = "Only http(s) links and folders are supported." };
+            if (u.IsFile) return Local(u);
             using var msg = new HttpRequestMessage(HttpMethod.Get, u);
             foreach (var h in r.Headers ?? new Dictionary<string, string>()) msg.Headers.TryAddWithoutValidation(h.Key, h.Value);
             using var res = await (r.Follow ? http : noRedirect).SendAsync(msg, HttpCompletionOption.ResponseHeadersRead);
@@ -130,6 +179,38 @@ public sealed class Host
         }
     }
 
+    /// A network or PC folder (file://NAS/Movies/ = \\NAS\Movies) as the same kind of listing page a web server sends:
+    /// "<a href="Name/">" lines with a date and size, so Code.gs reads it unchanged. Files: their text (subtitles as bytes).
+    static object Local(Uri u)
+    {
+        var path = u.LocalPath;
+        try
+        {
+            if (Directory.Exists(path))
+            {
+                var d = new DirectoryInfo(path);
+                var html = new StringBuilder("<pre>\n");
+                string Line(FileSystemInfo x, string slash, string size) =>
+                    $"<a href=\"{Uri.EscapeDataString(x.Name)}{slash}\">{WebUtility.HtmlEncode(x.Name)}{slash}</a>  " +
+                    $"{x.LastWriteTime.ToString("dd-MMM-yyyy HH:mm", CultureInfo.InvariantCulture)}  {size}\n";
+                bool Shown(FileSystemInfo x) => !x.Name.StartsWith('.') && !x.Attributes.HasFlag(FileAttributes.Hidden) && !x.Attributes.HasFlag(FileAttributes.System);
+                foreach (var x in d.EnumerateDirectories().Where(Shown).OrderBy(x => x.Name, StringComparer.OrdinalIgnoreCase)) html.Append(Line(x, "/", "-"));
+                foreach (var x in d.EnumerateFiles().Where(Shown).OrderBy(x => x.Name, StringComparer.OrdinalIgnoreCase)) html.Append(Line(x, "", x.Length.ToString(CultureInfo.InvariantCulture)));
+                return new { code = 200, text = html.Append("</pre>").ToString() };
+            }
+            if (!File.Exists(path)) return new { code = 404, text = "" };
+            using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            var bytes = new byte[(int)Math.Min(fs.Length, MaxBody)];
+            fs.ReadExactly(bytes);
+            bool sub = path.EndsWith(".srt", StringComparison.OrdinalIgnoreCase) || path.EndsWith(".vtt", StringComparison.OrdinalIgnoreCase);
+            return new { code = 200, text = sub ? "" : Encoding.UTF8.GetString(bytes), b64 = sub ? Convert.ToBase64String(bytes) : null };
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return new { code = 599, error = e.Message };
+        }
+    }
+
     static async Task<byte[]> ReadUpTo(HttpContent content, int max)
     {
         await using var s = await content.ReadAsStreamAsync();
@@ -144,6 +225,52 @@ public sealed class Host
     {
         var p = PathFor(name);
         return File.Exists(p) ? File.ReadAllText(p) : "";
+    }
+
+    /// Changes when the file changes (also when another PC writes it), so shim.js knows to read it again.
+    public string stamp(string name)
+    {
+        var f = new FileInfo(PathFor(name));
+        return f.Exists ? f.LastWriteTimeUtc.Ticks + ":" + f.Length : "";
+    }
+
+    /// One lock for the library, like Apps Script's script lock, kept as a file in the library folder so it also holds
+    /// between PCs. A lock left behind by a crash is taken over (same PC: that app is gone; any PC: after 10 minutes).
+    static string LockFile => Path.Combine(Backend.DataDir, "lock.txt");
+    public bool tryLock(double ms)
+    {
+        var until = DateTime.UtcNow.AddMilliseconds(Math.Clamp(ms, 0, 60000));
+        while (true)
+        {
+            try
+            {
+                using (var f = new FileStream(LockFile, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                    f.Write(Encoding.UTF8.GetBytes($"{Environment.MachineName}|{Environment.ProcessId}|{DateTime.UtcNow.Ticks}"));
+                return true;
+            }
+            catch (IOException) when (File.Exists(LockFile))
+            {
+                if (Stale()) try { File.Delete(LockFile); } catch (IOException) { }   // the next try takes it
+            }
+            if (DateTime.UtcNow >= until) return false;
+            Thread.Sleep(250);
+        }
+    }
+
+    public void unlock() { try { File.Delete(LockFile); } catch (IOException) { } }
+
+    static bool Stale()
+    {
+        try
+        {
+            var p = File.ReadAllText(LockFile).Split('|');
+            if (p.Length != 3 || !long.TryParse(p[2], out var ticks)) return true;
+            if (DateTime.UtcNow - new DateTime(ticks, DateTimeKind.Utc) > TimeSpan.FromMinutes(10)) return true;
+            if (p[0] != Environment.MachineName || !int.TryParse(p[1], out var pid)) return false;
+            if (pid == Environment.ProcessId) return false;   // ours: wait for it
+            try { return Process.GetProcessById(pid).HasExited; } catch (ArgumentException) { return true; }   // that app isn't running any more
+        }
+        catch (IOException) { return false; }   // being written or deleted right now: try again shortly
     }
 
     public void save(string name, string text)

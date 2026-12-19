@@ -180,6 +180,20 @@
     .ow-menu hr { border: 0; border-top: 1px solid #383838; margin: 6px 0; }
     .breadcrumbs { overflow-x: auto; white-space: nowrap; scrollbar-width: none; }
     .crumb.here { color: var(--text-muted); cursor: default; text-decoration: none; }
+    .fix-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(92px, 1fr)); gap: 8px; margin-top: 10px; }
+    .fix-grid button { background: #222; border: 0; color: #fff; border-radius: 4px; padding: 0; cursor: pointer; text-align: left; font: inherit; font-size: 11px; overflow: hidden; }
+    .fix-grid button:hover, .fix-grid button:focus-visible { outline: 2px solid #fff; }
+    .fix-grid button:disabled { opacity: .5; }
+    .fix-grid img, .fix-noimg { width: 100%; aspect-ratio: 2 / 3; object-fit: cover; display: block; background: #333; }
+    .fix-grid span { display: block; padding: 4px 6px; }
+    .fix-msg { grid-column: 1 / -1; font-size: 13px; color: var(--text-muted); }
+    #fix-q { flex: 1; min-width: 0; background: #000; border: 1px solid #444; padding: 8px 10px; border-radius: 4px; color: #fff; outline: none; }
+    .dl-row { display: flex; align-items: center; gap: 8px; padding: 6px 0; border-bottom: 1px solid #333; font-size: 13px; }
+    .dl-main { flex: 1; min-width: 0; }
+    .dl-main b { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .dl-main small { display: block; color: var(--text-muted); margin-top: 2px; }
+    .profile-list { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
+    #profile-msg { font-size: 12px; min-height: 16px; margin-bottom: 10px; color: #ff6b6b; }
     @media (max-width: 700px) {
       header, .source-bar, .row-section, .hero, #player-section, .grid-section, .toolbar { padding-left: 16px; padding-right: 16px; }
       .card-grid { grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 10px; }
@@ -196,7 +210,7 @@
       <button class="logo" id="logo" aria-label="Back to top"><i class="fa-solid fa-play"></i> OPENFLIX</button>
       <ul class="nav-links" id="nav">
         <li><button class="active" data-nav="all">Home</button></li>
-        <li><button data-nav="allvideos">All Videos</button></li>
+        <li><button data-nav="allvideos">Library</button></li>
         <li><button data-nav="folder">Folders</button></li>
         <li><button data-nav="mylist">My List</button></li>
       </ul>
@@ -206,6 +220,7 @@
         <i class="fa-solid fa-magnifying-glass"></i>
         <input type="text" id="search-input" placeholder="Filter titles · Enter = Internet Archive" aria-label="Search">
       </div>
+      <button class="btn btn-gray" id="btn-profile" aria-haspopup="dialog"><i class="fa-solid fa-user"></i> <span>Profile</span></button>
       <button class="btn btn-gray" id="btn-settings"><i class="fa-solid fa-gear"></i> Sources</button>
     </div>
   </header>
@@ -282,15 +297,28 @@
           <span class="rating" id="modal-rating"></span>
           <span id="modal-year"></span>
           <span class="tag" id="modal-quality"></span>
+          <span id="modal-size"></span>
+          <span class="tag" id="modal-langs"></span>
         </div>
         <div class="modal-desc" id="modal-desc"></div>
         <div class="modal-file" id="modal-file"></div>
         <div class="modal-actions">
+          <select class="source-select" id="modal-version" aria-label="Version (copy) to play" title="Copies of this video. The first one plays most smoothly." hidden></select>
           <button class="btn btn-red" id="modal-play"><i class="fa-solid fa-play"></i> <span>Play Now</span></button>
           <a class="btn btn-white" id="modal-new-tab" href="#" target="_blank" rel="noopener noreferrer"><i class="fa-solid fa-arrow-up-right-from-square"></i> Open in New Tab</a>
           <button class="btn btn-gray" id="modal-openwith" aria-haspopup="menu"><i class="fa-solid fa-up-right-from-square"></i> Open with… <i class="fa-solid fa-caret-down"></i></button>
+          <button class="btn btn-gray" id="modal-dl" style="display:none;"><i class="fa-solid fa-download"></i> <span>Download</span></button>
+          <button class="btn btn-gray" id="modal-dl-lite" style="display:none;" title="The smallest copy of this video"><i class="fa-solid fa-feather"></i> <span>Download light copy</span></button>
           <button class="btn btn-gray" id="modal-list"><i class="fa-solid fa-plus"></i> <span>My List</span></button>
           <button class="btn btn-gray" id="modal-forget" style="display:none;"><i class="fa-solid fa-eye-slash"></i> Remove from Continue Watching</button>
+          <button class="btn btn-gray" id="modal-fix" aria-expanded="false"><i class="fa-solid fa-image"></i> Wrong poster?</button>
+        </div>
+        <div id="fix-box" hidden style="margin-top:16px;">
+          <div style="display:flex; gap:8px;">
+            <input type="text" id="fix-q" aria-label="Search for the right title" placeholder="Type the right title">
+            <button class="btn btn-gray small" id="fix-go"><i class="fa-solid fa-magnifying-glass"></i> Search</button>
+          </div>
+          <div id="fix-results" class="fix-grid"></div>
         </div>
       </div>
     </div>
@@ -299,13 +327,31 @@
   <div class="ow-menu" id="openwith-menu" role="menu" hidden></div>
   <div class="ow-menu" id="pro-panel" role="dialog" aria-label="Player settings" hidden></div>
 
+  <div class="modal-overlay" id="profile-modal" role="dialog" aria-modal="true" aria-labelledby="profile-title">
+    <div class="settings-dialog">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
+        <h3 id="profile-title">Who's watching?</h3>
+        <button class="modal-close" style="position:static;" data-close="profile-modal" aria-label="Close"><i class="fa-solid fa-xmark"></i></button>
+      </div>
+      <p style="font-size:13px; color:var(--text-muted); margin-bottom:14px; line-height:1.5;">Your Continue Watching and My List follow your profile to every device (saved in the spreadsheet's Watching tab).</p>
+      <div id="profile-list" class="profile-list"></div>
+      <label for="new-profile">New profile</label>
+      <input type="text" id="new-profile" maxlength="30" placeholder="Your name" autocomplete="off">
+      <div id="profile-msg" role="alert"></div>
+      <div style="display:flex; justify-content:space-between; gap:8px; flex-wrap:wrap;">
+        <button class="btn btn-gray" id="btn-profile-local">Just this device (no sync)</button>
+        <button class="btn btn-red" id="btn-profile-add"><i class="fa-solid fa-check"></i> Use this name</button>
+      </div>
+    </div>
+  </div>
+
   <div class="modal-overlay" id="settings-modal" role="dialog" aria-modal="true" aria-labelledby="settings-title">
     <div class="settings-dialog">
       <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:16px;">
         <h3 id="settings-title">OpenFlix Settings</h3>
         <button class="modal-close" style="position:static;" data-close="settings-modal" aria-label="Close"><i class="fa-solid fa-xmark"></i></button>
       </div>
-      <label for="setting-tmdb-key">TMDB key (optional). Without it, posters come free from iTunes. Fix a wrong poster in the sheet's Covers tab.</label>
+      <label for="setting-tmdb-key">TMDB key (optional). Without it, posters come free from Cinemeta (IMDb) and iTunes. Fix a wrong poster in the sheet's Covers tab.</label>
       <input type="text" id="setting-tmdb-key" placeholder="Free from themoviedb.org → Settings → API" autocomplete="off">
       <label>Search index (the Index tab of the spreadsheet)</label>
       <div class="source-item" id="index-settings" style="display:block;margin-bottom:16px;"></div>
@@ -313,14 +359,30 @@
       <div class="source-list" id="modal-source-list"></div>
       <input type="text" id="new-source-name" placeholder="Name (e.g. My NAS movies)" aria-label="Source name">
       <input type="url" id="new-source-url" placeholder="Folder URL (https://.../)" aria-label="Source URL">
-      <label>This device</label>
+      <label>History and My List</label>
       <div class="source-item" style="margin-bottom:16px;">
-        <span>Watch history and My List are saved only on this device.
+        <span><span id="device-note">Watch history and My List are saved only on this device.</span>
           <button class="btn btn-gray small" id="btn-disconnect" style="margin-top:8px;"><i class="fa-solid fa-right-from-bracket"></i> Sign out of this device</button></span>
         <span style="display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end;">
           <button class="btn btn-gray small" id="btn-clear-history"><i class="fa-solid fa-trash"></i> <span>Clear history</span></button>
           <button class="btn btn-gray small" id="btn-clear-list"><i class="fa-solid fa-trash"></i> <span>Clear My List</span></button>
         </span>
+      </div>
+      <div id="native-settings" hidden>
+        <label>Downloads (saved in Downloads\OpenFlix on this PC, they play without the NAS)</label>
+        <div class="source-item" style="display:block; margin-bottom:16px;">
+          <div id="dl-list"></div>
+          <button class="btn btn-gray small" id="dl-folder" style="margin-top:8px;"><i class="fa-solid fa-folder-open"></i> Open folder</button>
+        </div>
+        <label for="lib-folder">Library folder: one shared library (sources, index, posters, profiles) for every family PC</label>
+        <div class="source-item" style="display:block; margin-bottom:16px;">
+          <div id="lib-folder-note" style="font-size:13px; margin-bottom:8px; line-height:1.4;"></div>
+          <input type="text" id="lib-folder" placeholder="\\192.168.1.20\Movies\OpenFlix" autocomplete="off" spellcheck="false">
+          <div style="display:flex; gap:8px; flex-wrap:wrap;">
+            <button class="btn btn-gray small" id="lib-folder-use"><i class="fa-solid fa-share-nodes"></i> Use this folder</button>
+            <button class="btn btn-gray small" id="lib-folder-local"><i class="fa-solid fa-computer"></i> This PC only</button>
+          </div>
+        </div>
       </div>
       <div id="settings-msg" role="alert"></div>
       <div style="display:flex; justify-content:flex-end; gap:8px;">
@@ -383,6 +445,7 @@
     let myList = store.get('OPENFLIX_MY_LIST', []);
     let watch  = store.get('OPENFLIX_WATCH_HISTORY', {});   // url -> { t, d, at, item }
 
+    const fmtSize = b => !b ? '' : b >= 1073741824 ? (b / 1073741824).toFixed(1) + ' GB' : Math.max(1, Math.round(b / 1048576)) + ' MB';
     const infoKey = it => it.title + '|' + (it.year || '');
     const infoOf  = it => info[infoKey(it)] || null;
     const yearOf  = it => (infoOf(it) || {}).year || it.year || '';
@@ -489,6 +552,7 @@
                              : sortMode === 'old' ? (a, b) => (yr(a) || 9999) - (yr(b) || 9999) || az(a, b) : az);
     }
     $('catalog-container').addEventListener('change', e => {
+      if (e.target.id === 'lib-src') { libSrc = e.target.value; store.set('OPENFLIX_LIB_SRC', libSrc); libShown = PAGE; return renderLibrary(); }
       if (e.target.id !== 'sort-select') return;
       sortMode = e.target.value; store.set('OPENFLIX_SORT', sortMode);
       rerender();
@@ -507,7 +571,7 @@
       const k = reg.push(it) - 1, folder = it.type === 'folder', inf = infoOf(it);
       const bg = inf && inf.poster ? 'url(' + inf.poster + ') center/cover' : gradient(it.cleanTitle);
       const w = !folder && watch[it.url], pct = w && w.d ? Math.min(100, Math.round(w.t / w.d * 100)) : 0;
-      const details = [yearOf(it), folder ? '' : it.resolution, sub, it.subs && it.subs.length ? 'CC' : '', pct ? 'Resume ' + fmt(w.t) : '']
+      const details = [yearOf(it), folder ? '' : it.resolution, sub, (it.langs || []).join('/'), fmtSize(it.size), it.subs && it.subs.length ? 'CC' : '', pct ? 'Resume ' + fmt(w.t) : '']
         .filter(Boolean).join(' · ');
       return '<button class="list-row" data-k="' + k + '" data-info="' + esc(infoKey(it)) + '" aria-label="' + esc(it.cleanTitle) + '">' +
         '<div class="list-thumb" style="background:' + esc(bg) + '"></div>' +
@@ -550,7 +614,7 @@
       const pct = w && w.d ? Math.min(100, Math.round(w.t / w.d * 100)) : 0;
       return '<button class="movie-card" data-k="' + k + '" data-info="' + esc(infoKey(it)) + '" aria-label="' + esc(it.cleanTitle) + '">' +
         '<div class="card-poster" style="background:' + esc(bg) + '"></div><div class="card-gradient"></div>' +
-        '<div class="card-info"><span class="card-badge">' + esc(folder ? (it.ext === 'archive' ? 'Film' : 'Folder') : (it.resolution || it.ext)) + '</span>' +
+        '<div class="card-info"><span class="card-badge">' + esc(folder ? (it.ext === 'archive' ? 'Film' : 'Folder') : NATIVE && dlOf(it) ? 'Downloaded' : (it.resolution || it.ext)) + '</span>' +
         '<div class="card-title">' + esc(it.cleanTitle) + '</div>' +
         '<div class="card-meta"><span' + (sub ? ' title="' + esc(sub) + '"' : '') + '>' + esc(sub || yearOf(it)) + '</span><i class="fa-solid ' + (folder ? 'fa-folder-open' : 'fa-circle-play') + '"></i></div></div>' +
         (pct ? '<div class="progress-track"><div class="progress-fill" style="width:' + pct + '%"></div></div>' : '') + '</button>';
@@ -583,13 +647,14 @@
     /* ---------- Index: a Google Sheet listing every file and folder, for instant search ---------- */
     const PAGE = 300;
     let index = null;                 // { items, meta, daily, sheetUrl }
-    let indexBusy = false, indexMsg = '', libShown = PAGE, searchShown = PAGE, shownVideos = [];
+    let indexTimer = null, autoBuilt = false, indexBusy = false, indexMsg = '', libShown = PAGE, searchShown = PAGE, shownVideos = [];
 
     function parseSubs(cell) { try { return cell ? JSON.parse(cell) : []; } catch (e) { return []; } }
-    function rowToItem(r) {   // sheet columns: Source, Type, Title, Year, Quality, Format, Folder, File name, URL
+    function rowToItem(r) {   // sheet columns: Source, Type, Title, Year, Quality, Format, Folder, File name, URL, Subtitles, Modified, Episode, Size, Languages, Versions
       const folder = r[1] === 'Folder';
       return { type: folder ? 'folder' : 'video', source: r[0], title: r[2], year: r[3], resolution: r[4], ext: folder ? 'dir' : r[5],
-               folder: r[6], rawName: r[7], url: r[8], cleanTitle: folder ? r[7] : (r[3] ? r[2] + ' (' + r[3] + ')' : r[2]), subs: parseSubs(r[9]) };
+               folder: r[6], rawName: r[7], url: r[8], cleanTitle: folder ? r[7] : r[2] + (r[3] ? ' (' + r[3] + ')' : '') + (r[11] ? ' ' + r[11] : ''),
+               subs: parseSubs(r[9]), ep: r[11] || '', size: +r[12] || 0, langs: r[13] ? r[13].split(', ') : [], versions: parseSubs(r[14]) };
     }
 
     function loadIndex(then) {
@@ -597,6 +662,9 @@
         .withSuccessHandler(res => {
           index = { items: (res.rows || []).map(rowToItem), meta: res.meta || null, daily: !!res.daily, sheetUrl: res.sheetUrl || '' };
           renderIndexSettings(); if (then) then();
+          clearTimeout(indexTimer);
+          if (!index.meta && sources.length && !indexBusy && !autoBuilt) { autoBuilt = true; rebuildIndex(false); }   // no library yet: read every source now (once)
+          else if (index.meta && index.meta.partial) indexTimer = setTimeout(() => loadIndex(() => { renderLibrary(); refreshSearch(); }), 90000);
         })
         .withFailureHandler(e => { indexMsg = e.message; index = index || { items: [], meta: null, daily: false, sheetUrl: '' }; renderIndexSettings(); if (then) then(); })
         .getIndex();
@@ -619,7 +687,7 @@
       if (!index.meta) return 'No index yet';
       const m = index.meta;
       return m.videos + ' videos in ' + m.folders + ' folders · updated ' + when(m.at) + (m.skipped ? ' (' + m.skipped + ' unchanged folders skipped)' : '') +
-        (m.partial ? ' · <b>not finished</b> (5-minute limit): press Update index again to continue' : '') + (m.failed ? ' · ' + m.failed + (m.failed === 1 ? ' folder' : ' folders') + ' could not be read' : '');
+        (m.partial ? ' · <b>still indexing</b>: continues by itself every minute (' + m.queued + ' folders to go)' : '') + (m.failed ? ' · ' + m.failed + (m.failed === 1 ? ' folder' : ' folders') + ' could not be read' : '');
     }
     function indexButtons() {
       return '<button class="btn btn-gray small" data-action="rebuild"' + (indexBusy ? ' disabled' : '') + ' title="Reads new and changed folders, skips unchanged ones"><i class="fa-solid fa-rotate-right"></i> Update index</button>' +
@@ -647,19 +715,26 @@
       renderLibrary();
     }
 
+    // The Library lists every video of every source from the index; the picker narrows it to one source.
+    let libSrc = store.get('OPENFLIX_LIB_SRC', '');
+    function libSrcHtml() {
+      if (sources.length < 2) return '';
+      return '<select class="source-select" id="lib-src" aria-label="Show videos from">' + [['', 'All sources']].concat(sources.map(s => [s.name, s.name]))
+        .map(o => '<option value="' + esc(o[0]) + '"' + (o[0] === libSrc ? ' selected' : '') + '>' + esc(o[1]) + '</option>').join('') + '</select>';
+    }
     function renderLibrary() {
       if (navNow() !== 'allvideos') return;
       const q = $('search-input').value.trim().toLowerCase();
-      const src = (sources[+$('source-select').value] || {}).name;
-      const list = index ? sortItems(index.items.filter(i => i.type === 'video' && i.source === src && matches(i, q))) : [];
+      if (libSrc && !sources.some(s => s.name === libSrc)) libSrc = '';
+      const list = index ? sortItems(index.items.filter(i => i.type === 'video' && (!libSrc || i.source === libSrc) && matches(i, q))) : [];
       shownVideos = list; reg = [];
       let html = '<div class="toolbar"><span>' + (indexMsg ? '<span style="color:#ff6b6b">' + esc(indexMsg) + '</span> · ' : '') + indexStatus() +
         (q && index && index.meta ? ' · ' + list.length + ' match' : '') + '</span>' +
-        '<span style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">' + indexButtons() + viewToggleHtml() + sortSelectHtml() + '</span></div>';
-      if (list.length) { html += gridBlock('All Videos', list, libShown, 'more-lib'); fetchInfo(list); }
+        '<span style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">' + libSrcHtml() + indexButtons() + viewToggleHtml() + sortSelectHtml() + '</span></div>';
+      if (list.length) { html += gridBlock(libSrc || 'All sources', list, libShown, 'more-lib'); fetchInfo(list); }
       else if (index && !indexBusy) html += '<div class="state">' + (!index.meta
-        ? 'Build the index once to list every video from every folder here, and to search all folders at once.<br><br><button class="btn btn-red" data-action="rebuild"><i class="fa-solid fa-database"></i> Build index</button>'
-        : q ? 'No videos match "' + esc(q) + '".' : 'No videos found in this source.') + '</div>';
+        ? (sources.length ? 'Reading all your sources to build the library...' : 'Add a source in Settings, and every video in it shows up here.')
+        : q ? 'No videos match "' + esc(q) + '".' : 'No videos found yet.') + '</div>';
       paint(html);
     }
 
@@ -678,7 +753,7 @@
     function refreshSearch() { if ($('search-input').value.trim() && navNow() !== 'allvideos') $('search-input').dispatchEvent(new Event('input')); }
 
     function clearHistory() {
-      watch = {}; store.set('OPENFLIX_WATCH_HISTORY', watch);
+      watch = {}; saveWatch();
       if (navNow() === 'all' && !$('search-input').value.trim()) renderCatalog(allItems, true);
     }
     // Asks for a second click instead of a pop-up, so history isn't wiped by one stray tap.
@@ -733,19 +808,27 @@
     function flushCovers() { if (toSave.length) google.script.run.withFailureHandler(() => {}).saveCovers(toSave.splice(0)); }
     window.addEventListener('beforeunload', flushCovers);
 
+    // Server first (TMDB with a key, else Cinemeta), then iTunes for movies neither knows. Episodes of a show share its poster.
+    const asked = new Set();
     function fetchInfo(items) {
       if (!coversLoaded) { waitingItems = items; return; }   // don't look up what the family already found
       waitingItems = null;
-      const wanted = items.filter(i => i.title && (i.type === 'video' || i.year));   // folders only when named like "Title (2010)"
-      const missing = wanted.filter(i => !(infoKey(i) in info));
+      const missing = items.filter(i => i.title && (i.type === 'video' || i.year)   // folders only when named like "Title (2010)"
+        && !(infoKey(i) in info) && !asked.has(infoKey(i)) && asked.add(infoKey(i)));
       if (!missing.length) return;
-      if (!tmdbKey) return queueItunes(missing);
       const need = missing.slice(0, 40);
+      missing.slice(40).forEach(i => asked.delete(infoKey(i)));   // asked again in the next round
       google.script.run.withSuccessHandler(res => {
-        need.forEach(i => { const k = infoKey(i); if (k in (res || {})) remember(i, res[k], 'TMDB'); });
+        res = res || {};
+        need.forEach(i => {
+          const k = infoKey(i);
+          if (res[k]) remember(i, res[k], res[k].by || 'TMDB');
+          else if (k in res) { if (i.ep) remember(i, null, 'Not found'); else queueItunes([i]); }
+        });
         flushCovers(); refreshPosters();
-        if (res && Object.keys(res).length && wanted.some(i => !(infoKey(i) in info))) fetchInfo(items);   // next 40
-      }).getMovieInfo(need.map(i => ({ title: i.title, year: i.year })));
+        if (missing.length > need.length) fetchInfo(items);   // next 40
+      }).withFailureHandler(() => queueItunes(need.filter(i => !i.ep)))
+        .getMovieInfo(need.map(i => ({ title: i.title, year: i.year, tv: !!i.ep })));
     }
 
     function queueItunes(items) {
@@ -805,30 +888,96 @@
     $('hero-info').addEventListener('click', () => heroItem && openDetail(heroItem));
 
     /* ---------- detail modal ---------- */
+    let modalBase = null;   // the card that was opened; modalItem is the copy (version) picked to play
+    const verItem = (base, v) => Object.assign({}, base, { url: v.url, ext: v.ext, resolution: v.resolution, size: v.size,
+      subs: v.subs || [], original: v.original || '', originalExt: v.originalExt || '' });
+
     function openDetail(it) {
-      modalItem = it;
-      const inf = infoOf(it) || {};
+      modalBase = modalItem = it;
+      const vs = it.versions || [], sel = $('modal-version');
+      sel.hidden = vs.length < 2;
+      if (vs.length > 1) {
+        sel.innerHTML = vs.map((v, i) => '<option value="' + i + '">' + esc([v.resolution, v.ext, fmtSize(v.size)].filter(Boolean).join(' · ')) + '</option>').join('');
+        const resumeAt = vs.findIndex(v => watch[v.url]);   // reopen the copy you were watching
+        sel.value = Math.max(0, resumeAt);
+        modalItem = verItem(it, vs[+sel.value]);
+      }
+      $('fix-box').hidden = true; $('modal-fix').setAttribute('aria-expanded', 'false');
+      $('modal-fix').style.display = it.title ? '' : 'none';
+      fillDetail();
+      openModal('detail-modal');
+      warm(modalItem, true);   // start buffering while you read the details
+    }
+
+    function fillDetail() {
+      const it = modalItem, inf = infoOf(it) || {};
       $('modal-title').textContent = it.title || it.cleanTitle;
       $('modal-rating').textContent = inf.rating ? '★ ' + inf.rating : '';
-      $('modal-year').textContent = yearOf(it);
+      $('modal-year').textContent = [yearOf(it), it.ep].filter(Boolean).join(' · ');
       $('modal-quality').textContent = it.resolution || it.ext;
+      $('modal-size').textContent = fmtSize(it.size);
+      $('modal-langs').textContent = (it.langs || []).join(' · ');
       $('modal-desc').textContent = inf.overview || '';
-      $('modal-file').textContent = it.rawName;
+      $('modal-file').textContent = it.versions && it.versions.length > 1 ? dec(it.url.split('/').pop()) : it.rawName;
       $('modal-new-tab').href = it.url;
       const w = watch[it.url];
       $('modal-play').querySelector('span').textContent = w ? 'Resume ' + fmt(w.t) : 'Play Now';
       $('modal-list').querySelector('span').textContent = inList(it) ? 'Remove from My List' : 'My List';
       $('modal-forget').style.display = watch[it.url] ? '' : 'none';
       $('modal-banner').style.background = (inf.backdrop || inf.poster) ? 'url("' + (inf.backdrop || inf.poster) + '") center/cover' : gradient(it.cleanTitle);
-      openModal('detail-modal');
-      warm(it, true);   // start buffering while you read the details
+      fillDownload();
     }
+
+    $('modal-version').addEventListener('change', e => {
+      if (!modalBase) return;
+      coolDown();
+      modalItem = verItem(modalBase, modalBase.versions[+e.target.value]);
+      fillDetail(); warm(modalItem, true);
+    });
+
+    /* "Wrong poster?": search TMDB (with a key) or Cinemeta, pick the right one; saved in the Covers tab for everyone */
+    let fixResults = [];
+    $('modal-fix').addEventListener('click', () => {
+      const box = $('fix-box'); box.hidden = !box.hidden;
+      $('modal-fix').setAttribute('aria-expanded', String(!box.hidden));
+      if (box.hidden) return;
+      $('fix-q').value = modalBase.title || ''; $('fix-results').innerHTML = ''; $('fix-q').focus();
+    });
+    function fixSearch() {
+      const q = $('fix-q').value.trim();
+      if (!q || !modalBase) return;
+      $('fix-results').innerHTML = '<span class="fix-msg"><i class="fa-solid fa-spinner fa-spin"></i> Searching...</span>';
+      google.script.run
+        .withSuccessHandler(list => {
+          fixResults = list || [];
+          $('fix-results').innerHTML = fixResults.length ? fixResults.map((r, i) => '<button data-fix="' + i + '">' +
+            (r.poster ? '<img src="' + esc(r.poster) + '" alt="" loading="lazy">' : '<div class="fix-noimg"></div>') +
+            '<span>' + esc(r.title) + (r.year ? ' (' + esc(r.year) + ')' : '') + '</span></button>').join('')
+            : '<span class="fix-msg">Nothing found. Try another spelling.</span>';
+        })
+        .withFailureHandler(e => { $('fix-results').innerHTML = '<span class="fix-msg">' + esc(e.message) + '</span>'; })
+        .searchTitles(q, !!modalBase.ep);
+    }
+    $('fix-go').addEventListener('click', fixSearch);
+    $('fix-q').addEventListener('keydown', e => { if (e.key === 'Enter') fixSearch(); });
+    $('fix-results').addEventListener('click', e => {
+      const b = e.target.closest('[data-fix]'); if (!b) return;
+      const base = modalBase, key = infoKey(base);
+      b.disabled = true;
+      google.script.run
+        .withSuccessHandler(saved => {
+          info[key] = saved; refreshPosters();
+          if (modalBase === base) { $('fix-box').hidden = true; $('modal-fix').setAttribute('aria-expanded', 'false'); fillDetail(); }
+        })
+        .withFailureHandler(err => { b.disabled = false; $('fix-results').insertAdjacentHTML('afterbegin', '<span class="fix-msg">Not saved: ' + esc(err.message) + '</span>'); })
+        .setCover(key, base.title, base.year, fixResults[+b.dataset.fix]);
+    });
 
     const inList = it => myList.some(m => m.url === it.url);
     $('modal-play').addEventListener('click', () => { if (modalItem) playVideo(modalItem); closeModal('detail-modal'); });
     $('modal-forget').addEventListener('click', () => {
       if (!modalItem) return;
-      delete watch[modalItem.url]; store.set('OPENFLIX_WATCH_HISTORY', watch);
+      delete watch[modalItem.url]; saveWatch();
       $('modal-forget').style.display = 'none';
       $('modal-play').querySelector('span').textContent = 'Play Now';
       if (navNow() === 'all' && !$('search-input').value.trim()) renderCatalog(allItems, true);
@@ -836,7 +985,7 @@
     $('modal-list').addEventListener('click', () => {
       if (!modalItem) return;
       myList = inList(modalItem) ? myList.filter(m => m.url !== modalItem.url) : myList.concat([modalItem]);
-      store.set('OPENFLIX_MY_LIST', myList);
+      saveList();
       $('modal-list').querySelector('span').textContent = inList(modalItem) ? 'Remove from My List' : 'My List';
     });
 
@@ -1172,7 +1321,11 @@
     let warmUrl = '', hoverTimer = null;
     const blocked = it => location.protocol === 'https:' && /^http:\/\//i.test(it.url);
     function warm(it, full) {
-      if (NATIVE || !it || it.type !== 'video' || blocked(it) || playingItem) return;   // never interrupt what's playing (and no pre-buffering in the Windows app)
+      if (NATIVE) {   // the Windows app loads the first 64 MB itself, so Play starts at once
+        if (full && it && it.type === 'video' && !dlOf(it)) chrome.webview.postMessage({ type: 'prefetch', key: it.url, url: it.original || it.url });
+        return;
+      }
+      if (!it || it.type !== 'video' || blocked(it) || playingItem) return;   // never interrupt what's playing
       video.preload = full ? 'auto' : 'metadata';
       if (warmUrl === it.url) return;
       warmUrl = it.url;
@@ -1198,16 +1351,110 @@
       const vids = shownVideos.some(v => v.url === it.url) ? shownVideos : sortItems(allItems.filter(i => i.type === 'video'));
       queue = vids.some(v => v.url === it.url) ? vids : [it];
       nativeItem = it;
-      const w = watch[it.url];
-      chrome.webview.postMessage({ type: 'play', url: it.original || it.url, key: it.url, title: it.cleanTitle, start: (w && w.t) || 0,
-                                   subs: (it.subs || []).map(x => ({ label: x.label, url: x.url })) });
+      const next = queue[queue.findIndex(q => q.url === it.url) + 1];
+      chrome.webview.postMessage(Object.assign(playReq(it), next ? { next: playReq(next) } : {}));
+    }
+    // res tells the player how fast a connection this file needs; lite is the smallest other copy, which Auto picks on slow connections
+    function playReq(it) {
+      const w = watch[it.url], light = lightOf(it);
+      return { type: 'play', url: it.original || it.url, key: it.url, title: it.cleanTitle, start: (w && w.t) || 0, res: it.resolution || null,
+               lite: light ? light.url : null, subs: (it.subs || []).map(x => ({ label: x.label, url: x.url })) };
+    }
+
+    /* ---------- Windows app: downloads, light copies, library folder ---------- */
+    let dl = {};   // download key (the video's link) -> { key, title, state, got, size, error }
+    const dlOf = it => it ? [it.url].concat((it.versions || []).map(v => v.url)).map(u => dl[u]).find(d => d && d.state === 'done') || null : null;
+    function lightOf(it) {   // the smallest other copy, if it really is lighter
+      const q = r => ({ '480P': 1, '720P': 2, '1080P': 3, '4K': 4 }[r] || 2.5);
+      const others = (it.versions || []).filter(v => v.url !== it.url), bySize = !!it.size && others.every(v => v.size);
+      const light = others.sort((a, b) => bySize ? a.size - b.size : q(a.resolution) - q(b.resolution))[0];
+      return light && (bySize ? light.size < it.size : q(light.resolution) < q(it.resolution)) ? light : null;
+    }
+    const pctOf = d => d.size ? Math.floor(d.got / d.size * 100) + '%' : fmtSize(d.got);
+    const dlLabel = d => ({ queued: 'Waiting', downloading: 'Downloading ' + pctOf(d), done: 'Downloaded · ' + fmtSize(d.size), failed: 'Failed', cancelled: 'Cancelled' }[d.state] || d.state);
+
+    function fillDownload() {
+      if (!NATIVE || !modalItem) return;
+      const it = modalItem, d = dl[it.url], light = lightOf(it), again = !d || d.state === 'failed' || d.state === 'cancelled';
+      $('modal-dl').style.display = '';
+      $('modal-dl').disabled = !again;
+      $('modal-dl').querySelector('span').textContent = again ? (d && d.state === 'failed' ? 'Download again' : 'Download') : dlLabel(d);
+      $('modal-dl-lite').style.display = light && again ? '' : 'none';
+      if (light) $('modal-dl-lite').querySelector('span').textContent = 'Download light copy (' + [light.resolution, fmtSize(light.size)].filter(Boolean).join(' · ') + ')';
+    }
+    function download(it, file) {   // file: the copy to save; it plays in place of it.url once done
+      chrome.webview.postMessage({ type: 'download', key: it.url, url: file.original || file.url, title: it.cleanTitle + (file === it ? '' : ' (light)') });
+    }
+    $('modal-dl').addEventListener('click', () => { if (modalItem) download(modalItem, modalItem); });
+    $('modal-dl-lite').addEventListener('click', () => { const l = modalItem && lightOf(modalItem); if (l) download(modalItem, l); });
+
+    function renderDownloads() {
+      const list = Object.values(dl);
+      $('dl-list').innerHTML = list.length ? list.map(d => '<div class="dl-row"><div class="dl-main"><b>' + esc(d.title) + '</b><small>' + esc(dlLabel(d)) +
+        (d.error ? ' · ' + esc(d.error) : '') + '</small></div>' +
+        (d.state === 'done' ? '<button class="btn btn-gray small" data-dl-act="play" data-key="' + esc(d.key) + '"><i class="fa-solid fa-play"></i> Play</button>' : '') +
+        (d.state === 'queued' || d.state === 'downloading' ? '<button class="btn btn-gray small" data-dl-act="cancel" data-key="' + esc(d.key) + '"><span>Cancel</span></button>' : '') +
+        '<button class="btn btn-gray small" data-dl-act="delete" data-key="' + esc(d.key) + '" aria-label="Delete ' + esc(d.title) + '"><i class="fa-solid fa-trash"></i> <span>Delete</span></button></div>').join('')
+        : '<div style="font-size:13px; color:var(--text-muted);">Nothing downloaded yet. Open a movie and press Download.</div>';
+    }
+    if (NATIVE) $('dl-list').addEventListener('click', e => {
+      const b = e.target.closest('[data-dl-act]'); if (!b) return;
+      const key = b.dataset.key, d = dl[key];
+      if (b.dataset.dlAct === 'play') {
+        const it = (index && index.items.find(i => i.url === key)) || (watch[key] || {}).item || { type: 'video', url: key, title: d.title, cleanTitle: d.title, subs: [] };
+        closeModal('settings-modal'); playVideo(it);
+      } else if (b.dataset.dlAct === 'cancel') chrome.webview.postMessage({ type: 'dl-cancel', key: key });
+      else confirmClick(b, 'Click again to delete the file', () => chrome.webview.postMessage({ type: 'dl-delete', key: key }));
+    });
+    if (NATIVE) $('dl-folder').addEventListener('click', () => chrome.webview.postMessage({ type: 'dl-folder' }));
+
+    // "Downloaded" on the tiles that are on screen, without redrawing them
+    function markDownloaded() {
+      document.querySelectorAll('.movie-card[data-k]').forEach(c => { const it = reg[+c.dataset.k], b = c.querySelector('.card-badge'); if (it && b && dlOf(it)) b.textContent = 'Downloaded'; });
+    }
+
+    function renderLibraryFolder(m) {
+      $('lib-folder-note').style.color = m.error || m.missing ? '#ff6b6b' : '';
+      $('lib-folder-note').textContent = m.error ? m.error
+        : m.missing ? "Can't reach " + m.path + ' (is the NAS on?). Using this PC\'s own library for now.'
+        : m.path ? 'Shared: every PC set to ' + m.path + ' sees the same sources, library, posters and profiles.'
+        : 'Kept on this PC only. To share it, type a folder on the NAS that every PC can open, then press Use this folder (the app restarts).';
+      if (!m.error) $('lib-folder').value = m.path || '';
+    }
+    if (NATIVE) {
+      $('lib-folder-use').addEventListener('click', () => {
+        const path = $('lib-folder').value.trim();
+        if (!/^(\\\\[^\\]+\\[^\\]+|[a-zA-Z]:\\)/.test(path)) return renderLibraryFolder({ error: 'Type a folder like \\\\192.168.1.20\\Movies\\OpenFlix or D:\\OpenFlix.' });
+        $('lib-folder-note').textContent = 'Checking the folder...';
+        chrome.webview.postMessage({ type: 'library-folder', path: path });
+      });
+      $('lib-folder-local').addEventListener('click', () => chrome.webview.postMessage({ type: 'library-folder', path: '' }));
+      chrome.webview.addEventListener('message', e => {
+        const m = e.data || {};
+        if (m.type === 'downloads') {
+          dl = {}; (m.items || []).forEach(d => { dl[d.key] = d; });
+          renderDownloads(); markDownloaded();
+          if ($('detail-modal').style.display === 'flex') fillDownload();
+        } else if (m.type === 'library-folder') renderLibraryFolder(m);
+      });
+    }
+
+    // Windows app: "\\NAS\Movies" or "D:\Movies" becomes a file:// link the app reads directly (the NAS needs no web server).
+    function toLink(s) {
+      if (!NATIVE) return s;
+      const seg = p => p.split('\\').filter(Boolean).map(encodeURIComponent).join('/');
+      let m = s.match(/^\\\\([^\\]+)\\(.+)$/);
+      if (m) return 'file://' + m[1] + '/' + seg(m[2]) + '/';
+      m = s.match(/^([a-zA-Z]):\\?(.*)$/);
+      if (m) return 'file:///' + m[1].toUpperCase() + ':/' + (m[2] ? seg(m[2]) + '/' : '');
+      return s;
     }
     if (NATIVE) chrome.webview.addEventListener('message', e => {
       const m = e.data || {};
       if (!nativeItem || m.key !== nativeItem.url) return;
       if (m.type === 'progress' && m.d > 0) {
         if (m.t < 30 || m.t > m.d - 120) delete watch[m.key]; else watch[m.key] = { t: m.t, d: m.d, at: Date.now(), item: nativeItem };
-        store.set('OPENFLIX_WATCH_HISTORY', watch);
+        saveWatch();
       } else if (m.type === 'ended') {
         const i = queue.findIndex(q => q.url === nativeItem.url), next = queue[i + 1];
         if (next) playNative(next); else chrome.webview.postMessage({ type: 'close' });
@@ -1274,7 +1521,7 @@
     });
     video.addEventListener('ended', () => {
       if (!playingItem) return;
-      delete watch[playingItem.url]; store.set('OPENFLIX_WATCH_HISTORY', watch);
+      delete watch[playingItem.url]; saveWatch();
       const next = step(1);
       if (next) { playerMsg('Up next: ' + next.cleanTitle + '...'); setTimeout(() => { if (playingItem && video.ended) playVideo(next); }, 3000); }
     });
@@ -1304,7 +1551,7 @@
       const t = video.currentTime, d = video.duration;
       if (t < 30 || t > d - 120) delete watch[playingItem.url];   // barely started or basically finished
       else watch[playingItem.url] = { t: t, d: d, at: Date.now(), item: playingItem };
-      store.set('OPENFLIX_WATCH_HISTORY', watch);
+      saveWatch();
     }
 
     function closePlayer() {
@@ -1372,16 +1619,17 @@
     }
     $('modal-source-list').addEventListener('click', e => {
       const b = e.target.closest('[data-del]'); if (!b) return;
-      sources.splice(+b.dataset.del, 1); renderModalSources(); saveSettings();
+      sources.splice(+b.dataset.del, 1); renderModalSources(); saveSettings(false, true);
     });
     $('btn-add-source').addEventListener('click', () => {
       const name = $('new-source-name').value.trim();
-      let url = $('new-source-url').value.trim();
-      if (!name || !/^https?:\/\/\S+$/i.test(url)) return msg('Enter a name and a link starting with http:// or https://', true);
+      let url = toLink($('new-source-url').value.trim());
+      if (!name || !(NATIVE ? /^(https?|file):\/\/\S+$/i : /^https?:\/\/\S+$/i).test(url))
+        return msg(NATIVE ? 'Enter a name, and a link (http://...) or a folder (\\\\NAS\\Movies, D:\\Movies)' : 'Enter a name and a link starting with http:// or https://', true);
       if (!url.endsWith('/')) url += '/';
       sources.push({ name: name, url: url });
       $('new-source-name').value = ''; $('new-source-url').value = '';
-      renderModalSources(); saveSettings();
+      renderModalSources(); saveSettings(false, true);
     });
     $('btn-save-settings').addEventListener('click', () => saveSettings(true));
 
@@ -1396,7 +1644,7 @@
     });
 
     function msg(t, bad) { $('settings-msg').textContent = t; $('settings-msg').style.color = bad ? '#ff6b6b' : '#46d369'; }
-    function saveSettings(closeAfter) {
+    function saveSettings(closeAfter, reindex) {
       const key = $('setting-tmdb-key').value.trim();
       renderSourceSelect();
       msg('Saving...', false);
@@ -1404,7 +1652,8 @@
         .withSuccessHandler(r => {
           msg('Saved to the Sources tab.', false);
           if (r && r.sources) { sources = r.sources; renderSourceSelect(); renderModalSources(); }
-          if (sources.length && !rootUrl) { openSource(0); loadIndex(); }   // first source just added
+          if (sources.length && !rootUrl) { openSource(0); loadIndex(); }   // first source just added (loadIndex builds the library)
+          else if (reindex && sources.length) rebuildIndex(false);   // new or removed source: update the library
           const keyChanged = key !== tmdbKey; tmdbKey = key;
           if (keyChanged) fetchInfo(allItems);
           if (closeAfter) closeModal('settings-modal');
@@ -1412,6 +1661,72 @@
         .withFailureHandler(e => msg('Not saved: ' + e.message, true))
         .saveSettings(sources, key);
     }
+
+    /* ---------- profiles: Continue Watching and My List per family member, synced through the Watching tab ---------- */
+    let profile = store.get('OPENFLIX_PROFILE', null);   // null = never asked, '' = this device only
+    let syncTimer = null;
+    function saveWatch() { store.set('OPENFLIX_WATCH_HISTORY', watch); syncSoon(); }
+    function saveList() { store.set('OPENFLIX_MY_LIST', myList); syncSoon(); }
+    function syncSoon() { if (profile && !syncTimer) syncTimer = setTimeout(pushProfile, 15000); }   // at most every 15 s while playing
+    function pushProfile() {
+      clearTimeout(syncTimer); syncTimer = null;
+      if (profile) google.script.run.withFailureHandler(() => {}).saveProfile(profile, watch, myList);
+    }
+    window.addEventListener('beforeunload', () => { if (syncTimer) pushProfile(); });
+    document.addEventListener('visibilitychange', () => { if (document.hidden && syncTimer) pushProfile(); });   // phone apps rarely see beforeunload
+
+    function refreshLists() {
+      if (navNow() === 'mylist') renderCatalog(myList, false);
+      else if (navNow() === 'all' && !$('search-input').value.trim()) renderCatalog(allItems, true);
+    }
+    function renderProfileBtn() {
+      $('btn-profile').querySelector('span').textContent = profile || 'Profile';
+      $('device-note').textContent = profile ? (NATIVE ? 'Watch history and My List are kept for "' + profile + '" in the library (shared when the library folder is on the NAS).'
+                                                      : 'Watch history and My List sync for "' + profile + '" on every device.')
+                                             : 'Watch history and My List are saved only on this device. Pick a profile to sync them.';
+    }
+    function useProfile(name) {
+      if (profile && profile !== name) {   // switching person: save theirs, start from the new person's own lists
+        if (syncTimer) pushProfile();
+        if (name) { watch = {}; myList = []; store.set('OPENFLIX_WATCH_HISTORY', watch); store.set('OPENFLIX_MY_LIST', myList); refreshLists(); }
+      }
+      profile = name; store.set('OPENFLIX_PROFILE', name);
+      renderProfileBtn(); closeModal('profile-modal');
+      if (!name) return;
+      google.script.run
+        .withSuccessHandler(res => {
+          if (profile !== name) return;
+          if (!res.found) return pushProfile();   // new profile: this device's history becomes its start
+          watch = res.watch || {}; myList = res.list || [];
+          store.set('OPENFLIX_WATCH_HISTORY', watch); store.set('OPENFLIX_MY_LIST', myList);
+          refreshLists();
+        })
+        .withFailureHandler(() => {})
+        .getProfile(name);
+    }
+    function openProfiles() {
+      $('profile-msg').textContent = ''; $('new-profile').value = '';
+      $('profile-list').innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i>';
+      openModal('profile-modal');
+      google.script.run
+        .withSuccessHandler(names => {
+          $('profile-list').innerHTML = (names || []).map(n => '<button class="btn small ' + (n === profile ? 'btn-red' : 'btn-gray') + '" data-profile="' + esc(n) + '">' +
+            '<i class="fa-solid fa-user"></i> ' + esc(n) + '</button>').join('') || '<span style="font-size:13px;color:var(--text-muted);">No profiles yet. Type your name below.</span>';
+        })
+        .withFailureHandler(e => { $('profile-list').textContent = e.message; })
+        .listProfiles();
+    }
+    $('btn-profile').addEventListener('click', openProfiles);
+    $('profile-list').addEventListener('click', e => { const b = e.target.closest('[data-profile]'); if (b) useProfile(b.dataset.profile); });
+    $('btn-profile-add').addEventListener('click', () => {
+      const n = $('new-profile').value.trim().slice(0, 30);
+      if (!n) { $('profile-msg').textContent = 'Type a name first.'; return; }
+      useProfile(n);
+    });
+    $('new-profile').addEventListener('keydown', e => { if (e.key === 'Enter') $('btn-profile-add').click(); });
+    $('btn-profile-local').addEventListener('click', () => useProfile(''));
+    $('btn-clear-history').addEventListener('click', e => confirmClick(e.currentTarget, 'Click again to clear', clearHistory));
+    $('btn-clear-list').addEventListener('click', e => confirmClick(e.currentTarget, 'Click again to clear', () => { myList = []; saveList(); refreshLists(); }));
 
     /* ---------- modals ---------- */
     function openModal(id) { $(id).style.display = 'flex'; document.body.style.overflow = 'hidden'; }
@@ -1421,7 +1736,10 @@
       if (!anyOpen && $('player-section').style.display !== 'block') document.body.style.overflow = '';
       if (id === 'detail-modal') coolDown();   // closed without playing: stop downloading
     }
-    $('btn-settings').addEventListener('click', () => { renderModalSources(); renderIndexSettings();
+    $('btn-settings').addEventListener('click', () => {
+      if (NATIVE) { $('native-settings').hidden = false; renderDownloads(); chrome.webview.postMessage({ type: 'downloads' }); chrome.webview.postMessage({ type: 'library-folder-get' });
+                    $('new-source-url').placeholder = 'Folder link (http://...) or path (\\\\NAS\\Movies, D:\\Movies)'; }
+      renderModalSources(); renderIndexSettings();
  $('setting-tmdb-key').value = tmdbKey; msg('', false); openModal('settings-modal'); });
     document.querySelectorAll('[data-close]').forEach(b => b.addEventListener('click', () => closeModal(b.dataset.close)));
     document.querySelectorAll('.modal-overlay').forEach(o => o.addEventListener('click', e => { if (e.target === o) closeModal(o.id); }));
@@ -1430,7 +1748,10 @@
     /* ---------- start ---------- */
     renderSourceSelect();
     function startApp() {
+      if (NATIVE) chrome.webview.postMessage({ type: 'downloads' });
       renderSourceSelect();
+      renderProfileBtn();
+      if (profile) useProfile(profile); else if (profile === null) openProfiles();   // ask once on a new device
       loadCovers();
       if (sources.length) { openSource(0); loadIndex(); }
       else $('catalog-container').innerHTML = '<div class="state">No sources yet. Click Sources to add your NAS folder link.</div>';

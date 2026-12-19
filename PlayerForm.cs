@@ -24,7 +24,7 @@ public class PlayerForm : Form
     // Streaming choices, remembered in %AppData%\OpenFlix\player.json.
     // Buffer 0 = Auto. Quality: "auto" (light copy on slow connections), "original" or "720p" (always the light copy).
     public record Prefs(int Buffer = 0, bool Light = false, string Quality = "auto");
-    static readonly string PrefsFile = Path.Combine(Backend.DataDir, "player.json");
+    static readonly string PrefsFile = Path.Combine(Backend.LocalDir, "player.json");   // per PC
     static Prefs prefs = LoadPrefs();
     volatile float buffering = 100;   // VLC's "filling the buffer" percent
 

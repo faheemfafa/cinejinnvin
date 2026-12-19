@@ -1,6 +1,7 @@
 // Stand-ins for the Google Apps Script services Code.gs uses, so the very same Code.gs runs inside the Windows app.
 // "Sheets" and settings are JSON files in %AppData%\OpenFlix; web requests go out from this PC (so the NAS is reachable).
-// __host is the C# side: fetchAll(json), load(name), save(name, text).
+// __host is the C# side: fetchAll(json), load(name), save(name, text), stamp(name), tryLock(ms), unlock().
+// The library folder can be shared by several PCs, so tabs are read again when another PC changed them, and the lock is a file.
 
 var __cache = {};
 var CacheService = { getScriptCache: function () { return {
@@ -22,19 +23,28 @@ var __propStore = {   // read from disk every time, so the app's two worker thre
 };
 var PropertiesService = { getScriptProperties: function () { return __propStore; }, getUserProperties: function () { return __propStore; } };
 
-var LockService = { getScriptLock: function () {   // calls that touch the "sheets" already run one at a time
-  return { tryLock: function () { return true; }, waitLock: function () {}, releaseLock: function () {} };
+var LockService = { getScriptLock: function () {
+  var held = false;
+  return {
+    tryLock: function (ms) { held = __host.tryLock(ms || 0); return held; },
+    waitLock: function (ms) { held = __host.tryLock(ms || 0); if (!held) throw new Error('Another PC is busy with the library. Try again in a minute.'); },
+    releaseLock: function () { if (held) { held = false; __host.unlock(); } }
+  };
 } };
 
-// "Rebuild nightly" becomes "rebuild when the app starts, if the index is older than a day".
+// Triggers become flags in settings. "Rebuild nightly" (buildIndex) means "rebuild when the app starts, if the index is older
+// than a day"; "carry on a long scan" (continueIndex) is picked up by the app's once-a-minute check (Backend.cs).
+var __triggerFlags = { buildIndex: 'DAILY', continueIndex: 'CONTINUE' };
+function __trigger(h) { return { getHandlerFunction: function () { return h; } }; }
 var ScriptApp = {
   getProjectTriggers: function () {
-    return __propStore.getProperty('DAILY') === '1' ? [{ getHandlerFunction: function () { return 'buildIndex'; } }] : [];
+    return Object.keys(__triggerFlags).filter(function (h) { return __propStore.getProperty(__triggerFlags[h]) === '1'; }).map(__trigger);
   },
-  deleteTrigger: function () { __propStore.setProperty('DAILY', ''); },
-  newTrigger: function () {
+  deleteTrigger: function (t) { __propStore.setProperty(__triggerFlags[t.getHandlerFunction()], ''); },
+  newTrigger: function (h) {
     var t = { timeBased: function () { return t; }, everyDays: function () { return t; }, atHour: function () { return t; },
-              inTimezone: function () { return t; }, create: function () { __propStore.setProperty('DAILY', '1'); } };
+              inTimezone: function () { return t; }, after: function () { return t; },
+              create: function () { __propStore.setProperty(__triggerFlags[h], '1'); } };
     return t;
   }
 };
@@ -59,11 +69,11 @@ var UrlFetchApp = {
 };
 
 // A spreadsheet tab = a list of rows saved as tab-<Name>.json. Only the calls Code.gs makes are here.
-var __tabs = {};
+var __tabs = {}, __stamps = {};
 function __Sheet(name) { this.name = name; }
 __Sheet.prototype = {
   rows: function () { return __tabs[this.name]; },
-  save: function () { __host.save('tab-' + this.name, JSON.stringify(__tabs[this.name])); },
+  save: function () { __host.save('tab-' + this.name, JSON.stringify(__tabs[this.name])); __stamps[this.name] = __host.stamp('tab-' + this.name); },
   getLastRow: function () {
     var r = this.rows(), n = r.length;
     while (n && (!r[n - 1] || r[n - 1].every(function (v) { return v === '' || v == null; }))) n--;
@@ -73,6 +83,8 @@ __Sheet.prototype = {
   clearContents: function () { __tabs[this.name] = []; this.save(); return this; },
   setFrozenRows: function () { return this; },
   getFilter: function () { return null; },
+  hideSheet: function () { return this; },
+  isSheetHidden: function () { return true; },
   getParent: function () { return { getUrl: function () { return ''; } }; },
   getSheetId: function () { return 0; }
 };
@@ -113,10 +125,13 @@ __Range.prototype = {
 };
 var SpreadsheetApp = { getActiveSpreadsheet: function () { return {
   getSheetByName: function (n) {
-    if (!(n in __tabs)) { var t = __host.load('tab-' + n); __tabs[n] = t ? JSON.parse(t) : null; }
+    var st = __host.stamp('tab-' + n);
+    if (!(n in __tabs) || (st !== __stamps[n] && !(__tabs[n] && st === ''))) {   // new, or changed on disk (by another PC)
+      var t = __host.load('tab-' + n); __tabs[n] = t ? JSON.parse(t) : null; __stamps[n] = st;
+    }
     return __tabs[n] ? new __Sheet(n) : null;
   },
-  insertSheet: function (n) { __tabs[n] = []; return new __Sheet(n); }
+  insertSheet: function (n) { __tabs[n] = []; __stamps[n] = ''; return new __Sheet(n); }
 }; } };
 
 /** The C# side calls this for every request from the page. Returns the reply as JSON text. */
@@ -125,7 +140,11 @@ function __call(id, fn, argsJson) {
   try {
     if (fn === '__daily') {
       var m = JSON.parse(__propStore.getProperty('INDEX_META') || 'null');
-      if (ScriptApp.getProjectTriggers().length && (!m || Date.now() - m.at > 20 * 3600 * 1000)) buildIndex('update');
+      var daily = ScriptApp.getProjectTriggers().some(function (t) { return t.getHandlerFunction() === 'buildIndex'; });
+      if (daily && (!m || Date.now() - m.at > 20 * 3600 * 1000)) buildIndex('update');
+      out = { ok: true };
+    } else if (fn === '__continue') {   // a scan stopped at its time limit: carry on
+      if (__propStore.getProperty('CONTINUE') === '1') continueIndex();
       out = { ok: true };
     } else {
       if (!Object.prototype.hasOwnProperty.call(API_, fn)) throw new Error('Unknown action.');
